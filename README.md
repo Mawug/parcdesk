@@ -71,7 +71,14 @@ Remplacer les fichiers **sans toucher au dossier `data\`** ; la base est mise à
 
 **Tous les postes (GPO)** : copier l'exe et le `.config` dans `\\domaine\NETLOGON\ParcDesk-Assistance\`, puis *Configuration utilisateur → Stratégies → Paramètres Windows → Scripts → Ouverture de session* → `\\domaine\NETLOGON\ParcDesk-Assistance\ParcDesk-Assistance.exe`. Lancé depuis un partage, l'exe démarre directement.
 
-Options : `--test` (diagnostic en ligne de commande), `--installer`, `--desinstaller`, `--signaler`, `--config <fichier>`. Journal du poste : `%LOCALAPPDATA%\ParcDesk\journal.log`.
+### Inventaire automatique du matériel
+Une fois par jour, l'application envoie les caractéristiques du poste lues dans le BIOS et Windows (WMI, sans droits administrateur) : fabricant, modèle, numéro de série, format (fixe, portable, mini-PC, machine virtuelle), processeur, RAM, disques, système, adresse MAC, et les **écrans externes** (marque, modèle, numéro de série lus dans l'EDID ; la dalle d'un portable est ignorée). Les logiciels installés ne sont pas remontés.
+- Un équipement déjà connu est **mis à jour** : reconnu par son numéro de série, sinon par le nom du poste ; un écran importé de GLPI sans numéro de série est reconnu par son modèle et le poste ou la session, puis complété.
+- Un équipement nouveau est créé au statut **« À vérifier »** et apparaît dans **Parc → Postes à valider** (compteur dans le menu, alerte au tableau de bord) : *Mettre en service*, *Mettre en stock* ou *Supprimer*.
+- Les numéros de série génériques (« To be filled by O.E.M. », « Default string »…) sont ignorés ; le poste est alors suivi par son nom.
+- Désactivable dans *Paramètres → Application des postes*. Commande de contrôle sur un poste : `ParcDesk-Assistance.exe --inventaire`.
+
+Options : `--test` (diagnostic en ligne de commande), `--inventaire` (affiche et envoie l'inventaire du poste), `--installer`, `--desinstaller`, `--signaler`, `--config <fichier>`. Journal du poste : `%LOCALAPPDATA%\ParcDesk\journal.log`.
 
 Agents : messages au premier plan (« J'ai lu »), *Signaler un problème*, *Mes demandes*.
 Superviseurs (fonction ou groupe AD autorisés, compte « Superviseur » de la plateforme) : *Diffuser un message*, *Messages diffusés*, *Tickets du site*, *Ticket pour un agent*. Un clic sur l'icône ouvre l'écran d'accueil.

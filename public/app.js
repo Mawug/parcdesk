@@ -45,6 +45,7 @@ const ICON = {
   dl: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>',
 };
 const NAV_ICONS = {
+  inventaire: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M8.5 10l2.5 2.5 4.5-5"/>',
   tableau: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   equipements: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
   logiciels: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14l-2 1.5L8 17M16 14l2 1.5-2 1.5"/>',
@@ -63,7 +64,7 @@ const NAV_ICONS = {
 };
 const NAV = [
   { v: 'tableau', l: 'Tableau de bord' },
-  { s: 'Parc' }, { v: 'equipements', l: 'Équipements' }, { v: 'logiciels', l: 'Logiciels' }, { v: 'stock', l: 'Stock et quantités' }, { v: 'mouvements', l: 'Mouvements de stock' },
+  { s: 'Parc' }, { v: 'equipements', l: 'Équipements' }, { v: 'inventaire', l: 'Postes à valider' }, { v: 'logiciels', l: 'Logiciels' }, { v: 'stock', l: 'Stock et quantités' }, { v: 'mouvements', l: 'Mouvements de stock' },
   { s: 'Assistance' }, { v: 'tickets', l: 'Tickets' }, { v: 'diffusion', l: 'Diffusion de messages' }, { v: 'notes', l: 'Journal de bord' },
   { s: 'Équipe' }, { v: 'personnes', l: 'Personnes' }, { v: 'planning', l: 'Planning IT' },
   { s: 'Gestion' }, { v: 'projets', l: 'Projets' }, { v: 'fournisseurs', l: 'Fournisseurs' }, { v: 'contrats', l: 'Contrats' }, { v: 'documents', l: 'Documents' },
@@ -207,7 +208,7 @@ async function startApp() {
   $('#who-role').textContent = { admin: 'Administrateur', editeur: 'Technicien / éditeur', lecteur: 'Lecture seule', superviseur: 'Superviseur' }[ME.role];
   await loadSchema();
   $('#nav').innerHTML = NAV.map(n => n.s ? `<div class="sec">${esc(n.s)}</div>` :
-    `<button type="button" data-view="${n.v}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${NAV_ICONS[n.v]}</svg>${esc(n.l)}${n.v === 'tickets' ? '<span class="count hidden" id="nav-tickets"></span>' : ''}</button>`).join('');
+    `<button type="button" data-view="${n.v}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${NAV_ICONS[n.v]}</svg>${esc(n.l)}${n.v === 'tickets' ? '<span class="count hidden" id="nav-tickets"></span>' : n.v === 'inventaire' ? '<span class="count hidden" id="nav-inventaire"></span>' : ''}</button>`).join('');
   const v = location.hash.slice(1);
   go(NAV.some(n => n.v === v) ? v : 'tableau');
   refreshCounters();
@@ -219,6 +220,9 @@ async function refreshCounters() {
     const t = await api('GET', '/api/e/tickets?ouverts=1&statut=Nouveau');
     const b = $('#nav-tickets'); if (!b) return;
     b.textContent = t.length; b.classList.toggle('hidden', !t.length); b.title = `${t.length} ticket(s) nouveau(x)`;
+    const v = await api('GET', '/api/inventaire/a-valider');
+    const c = $('#nav-inventaire');
+    if (c) { const n = v.equipements.length; c.textContent = n; c.classList.toggle('hidden', !n); c.title = `${n} équipement(s) remonté(s) par les postes, à valider`; }
   } catch {}
 }
 function go(view) {
@@ -226,7 +230,7 @@ function go(view) {
   $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   $('#side').classList.remove('open');
   window.scrollTo(0, 0);
-  const special = { tableau: viewTableau, diffusion: viewDiffusion, stock: viewStock, mouvements: viewMouvements, planning: viewPlanning, parametres: viewParametres };
+  const special = { inventaire: viewInventaire, tableau: viewTableau, diffusion: viewDiffusion, stock: viewStock, mouvements: viewMouvements, planning: viewPlanning, parametres: viewParametres };
   if (special[view]) return special[view]();
   if (S.entites[view]) return viewEntite(view);
   viewTableau();
@@ -272,6 +276,7 @@ async function viewTableau() {
   };
   const P = t.parc, T = t.tickets;
   const alerts = [
+    ...(t.aValider ? [{ t: `Inventaire automatique : ${t.aValider} équipement(s) remonté(s) par les postes à valider`, b: 'À valider', c: 'b-warn', go: () => go('inventaire') }] : []),
     ...t.alertes.stock.map(a => ({ t: `Stock bas : ${a.designation}${a.site ? ' (' + a.site + ')' : ''}`, b: `${a.qte_stock} / seuil ${a.seuil_alerte}`, c: 'b-bad', go: () => go('stock') })),
     ...t.alertes.contrats.map(a => ({ t: `Contrat : ${a.objet}${a.fournisseur ? ' – ' + a.fournisseur : ''}`, b: frDate(a.date_fin), c: a.date_fin < today() ? 'b-bad' : 'b-warn', go: () => openForm('contrats', a.id) })),
     ...t.alertes.projets.map(a => ({ t: `Projet en retard : ${a.nom}`, b: frDate(a.echeance), c: 'b-bad', go: () => openForm('projets', a.id) })),
@@ -566,6 +571,50 @@ async function assignEquipment(personneId, nom, done) {
 // ====================================================================== Diffusion de messages
 let diffTab = 'messages', diffTimer = null;
 const DUREES = [[60, '1 heure'], [240, '4 heures'], [600, "Jusqu'en fin de journée (10 h)"], [1440, '24 heures'], [4320, '3 jours'], [10080, '7 jours']];
+async function viewInventaire() {
+  const main = $('#main');
+  main.innerHTML = header('Postes à valider', '', "Matériel remonté automatiquement par l'application ParcDesk Assistance (PC et écrans, à partir des informations du BIOS et de Windows). Un équipement déjà connu, reconnu par son numéro de série ou son nom de poste, est simplement mis à jour ; seul un équipement nouveau arrive ici, au statut « À vérifier », avant d'être mis en service.") + '<div id="inv"><div class="empty">Chargement…</div></div>';
+  const r = await api('GET', '/api/inventaire/a-valider');
+  const box = $('#inv');
+  const rows = r.equipements;
+  const ed = can('editeur');
+  const info = `<p class="small muted" style="margin:0 0 12px">${nf(r.postes.inventories)} poste(s) sur ${nf(r.postes.total)} équipé(s) de l'application ont déjà envoyé leur inventaire${r.actif ? ' (mise à jour une fois par jour)' : ' · <b>inventaire automatique désactivé</b> (Paramètres → Application des postes)'}.</p>`;
+  if (!rows.length) { box.innerHTML = info + '<div class="card"><div class="empty">Aucun équipement en attente de validation.</div></div>'; refreshCounters(); return; }
+  box.innerHTML = info + `<div class="card" style="padding:0">
+    ${ed ? `<div class="toolbar" style="padding:12px 14px;margin:0;border-bottom:1px solid var(--line)"><label class="chk"><input type="checkbox" id="inv-all"> Tout sélectionner</label>
+      <button class="btn primary small" id="inv-ok" disabled>Mettre en service</button><button class="btn small" id="inv-stock" disabled>Mettre en stock</button><button class="btn small danger" id="inv-del" disabled>Supprimer</button><span class="count" id="inv-n"></span></div>` : ''}
+    <div class="tablewrap" style="border:0;border-radius:0"><table><thead><tr>${ed ? '<th style="width:32px"></th>' : ''}<th>Code</th><th>Équipement</th><th>Catégorie</th><th>Fabricant / modèle</th><th>N° de série</th><th>Caractéristiques</th><th>Session / personne</th><th>Remonté le</th></tr></thead><tbody>
+    ${rows.map(e => `<tr data-id="${e.id}" class="${e.rattache_a ? 'sub' : ''}">${ed ? `<td><input type="checkbox" class="inv-c" value="${e.id}"></td>` : ''}
+      <td class="click" data-open="${e.id}"><span class="mono">${esc(e.code || '')}</span></td>
+      <td class="click" data-open="${e.id}"><b>${esc(e.designation)}</b>${e.rattache_libelle ? `<div class="small muted">↳ branché sur ${esc(e.rattache_libelle)}</div>` : ''}</td>
+      <td>${esc(e.categorie || '')}${e.type_materiel ? `<div class="small muted">${esc(e.type_materiel)}</div>` : ''}</td>
+      <td>${esc([e.fabricant, e.modele].filter(Boolean).join(' '))}</td>
+      <td>${e.num_serie ? `<span class="mono">${esc(e.num_serie)}</span>` : '<span class="badge b-warn">à relever</span>'}</td>
+      <td class="small">${esc([e.processeur, e.ram && 'RAM ' + e.ram, e.stockage, e.systeme, e.adresse_ip].filter(Boolean).join(' · '))}</td>
+      <td class="small">${esc(e.dernier_utilisateur || '')}${e.personne ? `<div><b>${esc(e.personne)}</b></div>` : ''}</td>
+      <td class="small" style="white-space:nowrap">${frDate(e.inventaire_maj || e.created_at)}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
+  $$('[data-open]', box).forEach(td => td.onclick = () => openForm('equipements', Number(td.dataset.open), null, () => viewInventaire()));
+  if (!ed) return;
+  const sel = () => $$('.inv-c:checked', box).map(c => Number(c.value));
+  const maj = () => { const n = sel().length; ['#inv-ok', '#inv-stock', '#inv-del'].forEach(k => { $(k).disabled = !n; }); $('#inv-n').textContent = n ? `${n} sélectionné(s)` : `${rows.length} en attente`; };
+  $$('.inv-c', box).forEach(c => c.onchange = maj);
+  $('#inv-all').onchange = e => { $$('.inv-c', box).forEach(c => { c.checked = e.target.checked; }); maj(); };
+  const valider = async statut => {
+    const r2 = await api('POST', '/api/inventaire/valider', { ids: sel(), statut });
+    toast(`${r2.valides} équipement(s) : ${statut}`); refreshCounters(); viewInventaire();
+  };
+  $('#inv-ok').onclick = () => valider('En service');
+  $('#inv-stock').onclick = () => valider('En stock');
+  $('#inv-del').onclick = async () => {
+    const ids = sel();
+    if (!await confirmBox(`Supprimer ${ids.length} équipement(s) remonté(s) ? (fausse remontée, doublon…) Un poste supprimé réapparaîtra au prochain inventaire s'il a toujours l'application.`, 'Supprimer')) return;
+    for (const id of ids) await api('DELETE', '/api/e/equipements/' + id);
+    toast(`${ids.length} équipement(s) supprimé(s)`); refreshCounters(); viewInventaire();
+  };
+  maj();
+}
+
 async function viewDiffusion() {
   clearInterval(diffTimer);
   const main = $('#main');
@@ -975,6 +1024,7 @@ async function viewParametres() {
         <label class="f"><span>Fréquence de contact du serveur (secondes)</span><input type="number" min="5" max="300" id="ag-int" value="${cfg.intervalle}"><span class="aide">15 s par défaut : un message s'affiche en 15 s maximum. Négligeable même pour 200 postes.</span></label>
         <label class="f"><span>Espace superviseur proposé aux fonctions (annuaire)</span><input type="text" id="ag-fs" value="${esc(cfg.fonctions_sup || '')}"><span class="aide">Séparées par des virgules. Une fonction qui contient un de ces mots suffit (ex. « Superviseur, Responsable »).</span></label>
         <label class="f"><span>… et aux groupes AD</span><input type="text" id="ag-gs" value="${esc(cfg.groupes_sup || '')}"><span class="aide">ex. GRP-Superviseurs. Le menu n'apparaît que sur ces sessions ; il faut ensuite un compte « Superviseur » de la plateforme pour s'y connecter.</span></label>
+        <label class="chk" style="margin:4px 0 12px"><input type="checkbox" id="ag-inv" ${cfg.inventaire ? 'checked' : ''}> Inventaire automatique du matériel (PC et écrans, une fois par jour) – les nouveaux équipements arrivent dans « Postes à valider »</label>
         <button class="btn small" id="ag-save">Enregistrer</button>
         <hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
         <label class="f"><span>Clé de l'application</span><input type="text" value="${esc(cfg.cle)}" readonly class="mono"><span class="aide">À saisir sur un poste configuré à la main. Si vous la changez, il faut redistribuer le fichier de configuration.</span></label>
@@ -990,9 +1040,9 @@ async function viewParametres() {
     const verif = () => { const v = srv(); if (!/^https?:\/\/[A-Za-z0-9.\-]+(:\d+)?$/.test(v)) { toast('Adresse invalide (ex. http://192.168.10.9:3100)', true); return null; } if (/\/\/(localhost|127\.0\.0\.1)/.test(v)) { toast("Indiquez l'adresse IP du serveur, pas localhost", true); return null; } return v; };
     $('#ag-app').onclick = () => { const v = verif(); if (v) download('/api/agent/application?serveur=' + encodeURIComponent(v)); };
     $('#ag-cfg').onclick = () => { const v = verif(); if (v) download('/api/agent/application?format=config&serveur=' + encodeURIComponent(v)); };
-    $('#ag-save').onclick = async () => { try { await api('PUT', '/api/agent/config', { intervalle: $('#ag-int').value, fonctions_sup: $('#ag-fs').value, groupes_sup: $('#ag-gs').value }); toast('Enregistré'); } catch (e) { toast(e.message, true); } };
+    $('#ag-save').onclick = async () => { try { await api('PUT', '/api/agent/config', { intervalle: $('#ag-int').value, fonctions_sup: $('#ag-fs').value, groupes_sup: $('#ag-gs').value, inventaire: $('#ag-inv').checked }); toast('Enregistré'); } catch (e) { toast(e.message, true); } };
     $('#ag-regen').onclick = async () => {
-      if (!(await confirmBox("Générer une nouvelle clé ? Les postes qui utilisent l'ancien script ne pourront plus contacter le serveur tant qu'il n'est pas redéployé.", 'Générer'))) return;
+      if (!(await confirmBox("Générer une nouvelle clé ? Les postes ne pourront plus contacter le serveur tant que le nouveau fichier de configuration n'est pas redistribué.", 'Générer'))) return;
       try { await api('PUT', '/api/agent/config', { regenerer: true }); toast('Nouvelle clé générée'); viewParametres(); } catch (e) { toast(e.message, true); }
     };
   }

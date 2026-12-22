@@ -213,3 +213,5 @@ legend{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:
   .planning select{appearance:none;border:0;background:none!important;color:#000!important;font-weight:600}
   .tablewrap{border:0;overflow:visible}
 }
+tr.sub td:nth-child(3){padding-left:26px}
+tr.sub{background:#fafbfd}

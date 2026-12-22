@@ -23,7 +23,7 @@ const DOCS_DIR = path.join(DATA_DIR, 'documents');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SESSION_HOURS = 12;
 const MAX_UPLOAD = 50 * 1024 * 1024;
-const VERSION = '3.2.0';
+const VERSION = '3.3.0';
 
 fs.mkdirSync(DOCS_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'inventaire.db'));
@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS agents (
   poste TEXT PRIMARY KEY COLLATE NOCASE, utilisateur TEXT, domaine TEXT, groupes TEXT, ip TEXT, version TEXT, vu_le TEXT, vu_ms INTEGER);
 `);
 if (!db.prepare('PRAGMA table_info(diffusions)').all().some(c => c.name === 'auteur_id')) db.exec('ALTER TABLE diffusions ADD COLUMN auteur_id INTEGER');
+if (!db.prepare('PRAGMA table_info(agents)').all().some(c => c.name === 'inventaire_le')) db.exec('ALTER TABLE agents ADD COLUMN inventaire_le TEXT');
 if (!db.prepare('PRAGMA table_info(sessions)').all().some(c => c.name === 'type')) db.exec("ALTER TABLE sessions ADD COLUMN type TEXT NOT NULL DEFAULT 'web'");
 db.exec(`CREATE TABLE IF NOT EXISTS ticket_suivis (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
@@ -121,6 +122,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS ticket_suivis (
   insP.run('agent_intervalle', '15');
   insP.run('agent_fonctions_sup', 'Superviseur, Responsable');
   insP.run('agent_groupes_sup', '');
+  insP.run('agent_inventaire', '1');
   if (!db.prepare('SELECT COUNT(*) n FROM planning_postes').get().n) {
     const i = db.prepare('INSERT INTO planning_postes (libelle, ordre) VALUES (?,?)');
     ['Matin 07:00 - 14:00', 'Après-midi 14:00 - 20:00', 'Journée 08:00 - 17:00', 'Repos', 'Congé', 'Garde', 'Astreinte'].forEach((p, k) => i.run(p, k));
@@ -194,9 +196,12 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 function journal(user, action, details) {
   db.prepare('INSERT INTO journal (utilisateur, action, details) VALUES (?, ?, ?)').run(user ? user.nom : null, action, details ? String(details).slice(0, 1000) : null);
 }
+let enTransaction = false;
 function tx(fn) {
+  if (enTransaction) return fn(); // appel imbriqué : il rejoint la transaction en cours
   db.exec('BEGIN IMMEDIATE');
-  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+  enTransaction = true;
+  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } finally { enTransaction = false; }
 }
 function getListes() {
   const out = {};
@@ -492,6 +497,7 @@ function tableauDeBord() {
     },
     journal: listEntite('notes', {}, { limit: 6 }),
     postes: one('SELECT COUNT(*) total, SUM(vu_ms > ?) en_ligne FROM agents', Date.now() - ENLIGNE_MS),
+    aValider: one("SELECT COUNT(*) n FROM equipements WHERE statut = 'À vérifier' AND source = 'Application des postes'").n,
     diffusions: q(`SELECT d.id, d.titre, d.niveau, (SELECT COUNT(*) FROM diffusion_lectures l WHERE l.diffusion_id = d.id) lus FROM diffusions d
       WHERE d.annulee = 0 AND d.expire_le > datetime('now','localtime') ORDER BY d.id DESC LIMIT 5`),
     projets: q(`SELECT id, nom, statut, avancement, echeance FROM projets WHERE statut IN ('En cours','À lancer') ORDER BY echeance IS NULL, echeance LIMIT 6`),
@@ -633,6 +639,117 @@ function agentUser(req) {
   return { id: row.id, username: row.username, nom: row.nom, role: row.role, token: m[1] };
 }
 
+
+// =================================================================== Inventaire remonté par l'application des postes
+// Numéros de série génériques des PC montés / machines virtuelles : inutilisables pour identifier un équipement
+const SERIE_BIDON = /^(to be filled.*|default string|system serial number|chassis serial number|not specified|not applicable|none|n\/?a|o\.?e\.?m\.?.*|0+|1+|x+|123456789\d*|unknown|empty|base board serial number|\s*)$/i;
+function serieValide(s) {
+  const v = (str(s, 100) || '').trim();
+  return v.length >= 4 && !SERIE_BIDON.test(v) ? v : '';
+}
+const TEXTE_BIDON = /^(to be filled.*|default string|system manufacturer|system product name|system version|not specified|o\.?e\.?m\.?.*|none|unknown|\s*)$/i;
+function texteValide(v, max) { const t = (str(v, max) || '').trim(); return t && !TEXTE_BIDON.test(t) ? t : null; }
+function categoriePoste(m) {
+  const chassis = Array.isArray(m.chassis) ? m.chassis.map(Number) : [];
+  if (Number(m.type_produit) > 1) return { categorie: 'Serveur', format: m.virtuel ? 'Machine virtuelle' : 'Serveur' };
+  if (m.virtuel) return { categorie: 'Poste fixe', format: 'Machine virtuelle' };
+  if (chassis.some(c => [8, 9, 10, 14, 30, 31, 32].includes(c))) return { categorie: 'Ordinateur portable', format: 'Portable' };
+  if (chassis.some(c => [35, 36].includes(c))) return { categorie: 'Mini-PC', format: 'Mini-PC' };
+  if (chassis.some(c => [13].includes(c))) return { categorie: 'Poste fixe', format: 'Tout-en-un' };
+  return { categorie: 'Poste fixe', format: chassis.includes(6) ? 'Mini Tower' : chassis.includes(7) ? 'Tower' : 'Desktop' };
+}
+function inventaireDemande(poste) {
+  if (param('agent_inventaire') === '0') return false;
+  const a = db.prepare("SELECT inventaire_le FROM agents WHERE poste = ?").get(poste);
+  return !a || !a.inventaire_le || a.inventaire_le < db.prepare("SELECT strftime('%Y-%m-%d %H:%M', 'now', 'localtime', '-20 hours') AS t").get().t;
+}
+function enregistrerInventaire(b, { poste, utilisateur, domaine, ip }) {
+  const m = b.materiel && typeof b.materiel === 'object' ? { ...b.materiel } : {};
+  m.fabricant = texteValide(m.fabricant, 100); m.modele = texteValide(m.modele, 150);
+  const maintenant = db.prepare("SELECT strftime('%Y-%m-%d %H:%M', 'now', 'localtime') AS t").get().t;
+  const sites = getListes().sites || [];
+  const siteDefaut = sites.length === 1 ? sites[0] : null;
+  const prof = profilPoste(utilisateur, []);
+  const session = utilisateur ? `${utilisateur}@${poste}` : null;
+  const L = getListes();
+  const cat = categoriePoste(m);
+  const categorie = L.categories_equipement.includes(cat.categorie) ? cat.categorie : (L.categories_equipement.includes('Autre') ? 'Autre' : L.categories_equipement[0]);
+  const serie = serieValide(m.serie);
+  const pcCats = ['Poste fixe', 'Mini-PC', 'Ordinateur portable', 'Serveur', 'Serveur virtuel'];
+  const champsPc = {
+    systeme: str(m.systeme, 150) || null, processeur: str(m.processeur, 150) || null, ram: str(m.ram, 50) || null,
+    stockage: str(m.stockage, 200) || null, adresse_ip: str(b.ip, 45) || ip.replace(/^::ffff:/, '') || null,
+    adresse_mac: str(m.mac, 120) || null,
+  };
+  const resultat = { poste: null, ecrans: [], nouveaux: 0 };
+
+  // 1. le PC : par numéro de série, sinon par nom de poste
+  let pc = serie ? db.prepare('SELECT * FROM equipements WHERE num_serie = ? COLLATE NOCASE ORDER BY id LIMIT 1').get(serie) : null;
+  if (!pc) pc = db.prepare(`SELECT * FROM equipements WHERE designation = ? COLLATE NOCASE AND categorie IN (${pcCats.map(() => '?').join(',')}) ORDER BY statut = 'En service' DESC, id DESC LIMIT 1`).get(poste, ...pcCats);
+  if (pc) {
+    db.prepare(`UPDATE equipements SET designation = ?, fabricant = COALESCE(NULLIF(fabricant,''), ?), modele = COALESCE(NULLIF(modele,''), ?),
+      type_materiel = COALESCE(NULLIF(type_materiel,''), ?), num_serie = COALESCE(NULLIF(num_serie,''), ?),
+      systeme = COALESCE(?, systeme), processeur = COALESCE(?, processeur), ram = COALESCE(?, ram), stockage = COALESCE(?, stockage),
+      adresse_ip = COALESCE(?, adresse_ip), adresse_mac = COALESCE(?, adresse_mac), dernier_utilisateur = COALESCE(?, dernier_utilisateur),
+      personne_id = COALESCE(personne_id, ?), site = COALESCE(site, ?), inventaire_maj = ? WHERE id = ?`).run(
+      poste, str(m.fabricant, 100) || null, str(m.modele, 150) || null, cat.format, serie || null,
+      champsPc.systeme, champsPc.processeur, champsPc.ram, champsPc.stockage, champsPc.adresse_ip, champsPc.adresse_mac, session,
+      prof.personne ? prof.personne.id : null, siteDefaut, maintenant, pc.id);
+    resultat.poste = { code: pc.code, statut: pc.statut, nouveau: false };
+  } else {
+    const e = saveEntite('equipements', {
+      designation: poste, categorie, statut: 'À vérifier', site: siteDefaut, fabricant: str(m.fabricant, 100) || null, modele: str(m.modele, 150) || null,
+      type_materiel: cat.format, num_serie: serie || null, ...champsPc, personne_id: prof.personne ? prof.personne.id : null,
+      commentaires: serie ? null : "Numéro de série non fourni par le BIOS : à relever sur l'étiquette.",
+    }, null);
+    db.prepare("UPDATE equipements SET source = 'Application des postes', dernier_utilisateur = ?, inventaire_maj = ? WHERE id = ?").run(session, maintenant, e.id);
+    pc = db.prepare('SELECT * FROM equipements WHERE id = ?').get(e.id);
+    resultat.poste = { code: pc.code, statut: pc.statut, nouveau: true };
+    resultat.nouveaux++;
+    journal(null, 'Inventaire automatique', `Nouveau poste ${pc.code} – ${poste} (${[m.fabricant, m.modele].filter(Boolean).join(' ')}) à vérifier`);
+  }
+
+  // 2. les écrans : seulement ceux qui ont un vrai numéro de série (sinon doublons impossibles à éviter)
+  const ecrans = Array.isArray(m.ecrans) ? m.ecrans.slice(0, 8) : [];
+  const catEcran = L.categories_equipement.includes('Écran') ? 'Écran' : categorie;
+  for (const x of ecrans) {
+    if (!x || typeof x !== 'object') continue;
+    const s = serieValide(x.serie);
+    const nom = [str(x.fabricant, 60), str(x.modele, 100)].filter(Boolean).join(' ') || 'Écran';
+    if (!s) { resultat.ecrans.push({ designation: nom, ignore: 'sans numéro de série' }); continue; }
+    let ex = db.prepare('SELECT * FROM equipements WHERE num_serie = ? COLLATE NOCASE ORDER BY id LIMIT 1').get(s);
+    // écran importé de GLPI sans numéro de série : même modèle, branché sur ce PC ou vu sur la même session → on le complète
+    if (!ex) {
+      const cle = v => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const mod = cle(x.modele);
+      if (mod.length >= 3) {
+        const cands = db.prepare(`SELECT * FROM equipements WHERE categorie = ? AND (num_serie IS NULL OR num_serie = '') AND statut <> 'Hors service'
+          AND (rattache_a = ? OR dernier_utilisateur LIKE ? OR dernier_utilisateur LIKE ? OR (? <> '' AND dernier_utilisateur LIKE ?)) ORDER BY rattache_a = ? DESC, id`)
+          .all(catEcran, pc.id, '%@' + poste, '%@' + poste + '.%', utilisateur || '', (utilisateur || '') + '@%', pc.id);
+        ex = cands.find(c => { const a = cle(c.modele || c.designation); return a.length >= 3 && (a.includes(mod) || mod.includes(a)); }) || null;
+        if (ex && !utilisateur && ex.rattache_a !== pc.id) ex = null;
+      }
+      if (ex) db.prepare('UPDATE equipements SET num_serie = ? WHERE id = ?').run(s, ex.id);
+    }
+    if (ex) {
+      db.prepare(`UPDATE equipements SET rattache_a = ?, fabricant = COALESCE(NULLIF(fabricant,''), ?), modele = COALESCE(NULLIF(modele,''), ?),
+        dernier_utilisateur = COALESCE(?, dernier_utilisateur), site = COALESCE(site, ?), inventaire_maj = ? WHERE id = ?`).run(
+        ex.id === pc.id ? null : pc.id, str(x.fabricant, 60) || null, str(x.modele, 100) || null, session, siteDefaut, maintenant, ex.id);
+      resultat.ecrans.push({ code: ex.code, designation: ex.designation, nouveau: false });
+    } else {
+      const e = saveEntite('equipements', {
+        designation: nom, categorie: catEcran, statut: 'À vérifier', site: siteDefaut, fabricant: str(x.fabricant, 60) || null,
+        modele: str(x.modele, 100) || null, num_serie: s, rattache_a: pc.id, personne_id: prof.personne ? prof.personne.id : null,
+      }, null);
+      db.prepare("UPDATE equipements SET source = 'Application des postes', dernier_utilisateur = ?, inventaire_maj = ? WHERE id = ?").run(session, maintenant, e.id);
+      resultat.ecrans.push({ code: e.code, designation: nom, nouveau: true });
+      resultat.nouveaux++;
+    }
+  }
+  db.prepare('UPDATE agents SET inventaire_le = ? WHERE poste = ?').run(maintenant, poste);
+  return resultat;
+}
+
 // =================================================================== Routes API
 async function api(req, res, url) {
   const method = req.method;
@@ -740,7 +857,7 @@ async function api(req, res, url) {
       const messages = utilisateur ? diffusionsActives().filter(d => !lus.has(d.id) && cibleOk(d, prof))
         .map(d => ({ id: d.id, titre: d.titre, message: d.message, niveau: d.niveau, auteur: d.auteur, date: d.created_at })) : [];
       return send(res, 200, { messages, intervalle: Number(param('agent_intervalle')) || 15, categories: getListes().categories_ticket, organisation: param('organisation'),
-        espace_superviseur: espaceSuperviseurVisible(prof) });
+        espace_superviseur: espaceSuperviseurVisible(prof), inventaire: inventaireDemande(poste) });
     }
     if (p === '/api/agent/lu') {
       const id = Number(b.diffusion_id);
@@ -773,6 +890,13 @@ async function api(req, res, url) {
         FROM tickets t WHERE (t.demandeur_id IS NOT NULL AND t.demandeur_id = ?) OR (t.demandeur_nom IS NOT NULL AND t.demandeur_nom = ? COLLATE NOCASE)
         ORDER BY t.id DESC LIMIT 15`).all(prof.personne ? prof.personne.id : -1, utilisateur || '');
       return send(res, 200, { tickets: rows });
+    }
+    // ----- Inventaire matériel remonté par l'application (PC + écrans). Les nouveaux équipements sont « À vérifier ».
+    if (p === '/api/agent/inventaire') {
+      if (param('agent_inventaire') === '0') throw new HttpError(403, "L'inventaire automatique est désactivé");
+      limiter('agent-inv:' + poste, 6, 60 * 60 * 1000, "Trop d'envois d'inventaire depuis ce poste");
+      const r = tx(() => enregistrerInventaire(b, { poste, utilisateur, domaine, ip }));
+      return send(res, 200, r);
     }
     // ----- Espace superviseur / responsable (compte de la plateforme, rôle superviseur, technicien ou admin)
     if (p === '/api/agent/connexion') {
@@ -923,6 +1047,33 @@ async function api(req, res, url) {
 
   if (p === '/api/tableau-de-bord' && method === 'GET') return send(res, 200, tableauDeBord());
 
+  // ---------- Équipements remontés par l'application des postes, en attente de validation
+  if (p === '/api/inventaire/a-valider' && method === 'GET') {
+    const rows = db.prepare(`SELECT e.id, e.code, e.designation, e.categorie, e.fabricant, e.modele, e.type_materiel, e.num_serie, e.systeme, e.processeur, e.ram,
+        e.stockage, e.adresse_ip, e.site, e.dernier_utilisateur, e.inventaire_maj, e.created_at, e.rattache_a,
+        (SELECT r.code || ' – ' || r.designation FROM equipements r WHERE r.id = e.rattache_a) AS rattache_libelle,
+        (SELECT nom FROM personnes p WHERE p.id = e.personne_id) AS personne
+      FROM equipements e WHERE e.statut = 'À vérifier' AND e.source = 'Application des postes'
+      ORDER BY COALESCE(e.rattache_a, e.id), e.rattache_a IS NOT NULL, e.id`).all();
+    const postes = db.prepare('SELECT COUNT(*) total, COUNT(inventaire_le) inventories FROM agents').get();
+    return send(res, 200, { equipements: rows, postes, actif: param('agent_inventaire') !== '0' });
+  }
+  if (p === '/api/inventaire/valider' && method === 'POST') {
+    need(user, 'editeur');
+    const b = await readJson(req);
+    const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter(Number.isInteger).slice(0, 1000) : [];
+    if (!ids.length) throw new HttpError(400, 'Aucun équipement sélectionné');
+    const statut = getListes().statuts.includes(b.statut) ? b.statut : 'En service';
+    const n = tx(() => {
+      let c = 0;
+      const up = db.prepare("UPDATE equipements SET statut = ?, updated_at = datetime('now','localtime'), updated_by = ? WHERE id = ? AND statut = 'À vérifier'");
+      for (const id of ids) c += up.run(statut, user.nom, id).changes;
+      return c;
+    });
+    journal(user, 'Inventaire automatique', `${n} équipement(s) validé(s) : ${statut}`);
+    return send(res, 200, { valides: n });
+  }
+
   if (p === '/api/recherche' && method === 'GET') {
     const s = str(q.q, 100);
     if (!s || s.length < 2) return send(res, 200, []);
@@ -1031,6 +1182,9 @@ Vérifier un poste
   Journal d'erreurs du poste : %LOCALAPPDATA%\\ParcDesk\\journal.log
   Si « connexion refusée ou bloquée » : lancez ouvrir-acces-reseau.bat sur le serveur ParcDesk.
 
+Inventaire : le matériel du poste (PC et écrans) est envoyé une fois par jour à la plateforme ;
+  contrôle manuel : ParcDesk-Assistance.exe --inventaire
+
 Autres options : --installer (réinstaller), --desinstaller, --signaler (formulaire seul), --config <fichier>
 
 Windows SmartScreen peut demander une confirmation au premier lancement d'un exe téléchargé :
@@ -1046,7 +1200,7 @@ clic droit sur le fichier > Propriétés > « Débloquer », avant de le copier 
   }
   if (p === '/api/agent/config' && method === 'GET') {
     need(user, 'admin');
-    return send(res, 200, { cle: param('agent_cle'), intervalle: Number(param('agent_intervalle')) || 15, fonctions_sup: param('agent_fonctions_sup') || '', groupes_sup: param('agent_groupes_sup') || '',
+    return send(res, 200, { cle: param('agent_cle'), intervalle: Number(param('agent_intervalle')) || 15, fonctions_sup: param('agent_fonctions_sup') || '', groupes_sup: param('agent_groupes_sup') || '', inventaire: param('agent_inventaire') !== '0',
       adresses: adressesServeur().map(a => `http://${a}:${PORT}`) });
   }
   if (p === '/api/agent/config' && method === 'PUT') {
@@ -1057,8 +1211,9 @@ clic droit sur le fichier > Propriétés > « Débloquer », avant de le copier 
     if (b.intervalle !== undefined) set.run('agent_intervalle', String(Math.min(Math.max(parseInt(b.intervalle, 10) || 15, 5), 300)));
     if (b.fonctions_sup !== undefined) set.run('agent_fonctions_sup', String(str(b.fonctions_sup, 500) || ''));
     if (b.groupes_sup !== undefined) set.run('agent_groupes_sup', String(str(b.groupes_sup, 500) || ''));
+    if (b.inventaire !== undefined) set.run('agent_inventaire', b.inventaire ? '1' : '0');
     journal(user, 'Application poste', b.regenerer ? 'Nouvelle clé générée' : 'Réglages modifiés');
-    return send(res, 200, { cle: param('agent_cle'), intervalle: Number(param('agent_intervalle')), fonctions_sup: param('agent_fonctions_sup') || '', groupes_sup: param('agent_groupes_sup') || '' });
+    return send(res, 200, { cle: param('agent_cle'), intervalle: Number(param('agent_intervalle')), fonctions_sup: param('agent_fonctions_sup') || '', groupes_sup: param('agent_groupes_sup') || '', inventaire: param('agent_inventaire') !== '0' });
   }
 
   // ---------- Tickets : suivis

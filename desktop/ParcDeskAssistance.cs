@@ -17,6 +17,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
+using System.Management;
 using System.Media;
 using System.Net;
 using System.Reflection;
@@ -32,8 +33,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Dav Mawugbe")]
 [assembly: AssemblyProduct("ParcDesk")]
 [assembly: AssemblyCopyright("© 2026 Dav Mawugbe – tous droits réservés")]
-[assembly: AssemblyVersion("3.2.0.0")]
-[assembly: AssemblyFileVersion("3.2.0.0")]
+[assembly: AssemblyVersion("3.3.0.0")]
+[assembly: AssemblyFileVersion("3.3.0.0")]
 
 namespace ParcDesk
 {
@@ -62,7 +63,7 @@ namespace ParcDesk
     // ================================================================ Configuration
     static class Config
     {
-        public const string Version = "3.2.0";
+        public const string Version = "3.3.0";
         public const string NomFichier = "ParcDesk-Assistance.config";
         public static string Serveur = "";
         public static string Cle = "";
@@ -271,6 +272,141 @@ namespace ParcDesk
             object v;
             if (d != null && d.TryGetValue(k, out v) && v is IEnumerable && !(v is string))
                 foreach (var x in (IEnumerable)v) if (x != null) r.Add(Convert.ToString(x));
+            return r;
+        }
+    }
+
+    // ================================================================ Inventaire matériel (WMI, sans droits administrateur)
+    static class Inventaire
+    {
+        static List<ManagementBaseObject> Q(string ns, string wql)
+        {
+            var r = new List<ManagementBaseObject>();
+            try
+            {
+                using (var s = new ManagementObjectSearcher(new ManagementScope(ns), new ObjectQuery(wql)))
+                {
+                    s.Options.Timeout = TimeSpan.FromSeconds(20);
+                    foreach (var o in s.Get()) r.Add(o);
+                }
+            }
+            catch (Exception ex) { Journal.Ecrire("Inventaire : requête « " + wql + " » impossible : " + ex.Message); }
+            return r;
+        }
+        static string T(ManagementBaseObject o, string p)
+        {
+            try { var v = o[p]; return v == null ? "" : Convert.ToString(v).Trim(); } catch { return ""; }
+        }
+        static string Taille(double octets)
+        {
+            if (octets <= 0) return "";
+            double go = octets / 1e9;
+            if (go >= 900) return Math.Round(go / 1000, go >= 1900 ? 0 : 1) + " To";
+            int[] std = { 32, 64, 120, 128, 240, 250, 256, 320, 480, 500, 512, 640, 750 };
+            foreach (var x in std) if (Math.Abs(go - x) / x < 0.06) return x + " Go";
+            return Math.Round(go) + " Go";
+        }
+        static string Edid(object v)
+        {
+            var a = v as ushort[];
+            if (a == null) return "";
+            var sb = new StringBuilder();
+            foreach (var c in a) { if (c == 0) break; sb.Append((char)c); }
+            return sb.ToString().Trim();
+        }
+        static readonly Dictionary<string, string> Pnp = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+            { "DEL", "Dell" }, { "HWP", "HP" }, { "HPN", "HP" }, { "SAM", "Samsung" }, { "SEC", "Samsung" }, { "LEN", "Lenovo" }, { "AOC", "AOC" },
+            { "PHL", "Philips" }, { "ACR", "Acer" }, { "AUS", "ASUS" }, { "GSM", "LG" }, { "BNQ", "BenQ" }, { "VSC", "ViewSonic" },
+            { "IVM", "Iiyama" }, { "ENC", "Eizo" }, { "SNY", "Sony" }, { "FUS", "Fujitsu" }, { "MSI", "MSI" }, { "HKC", "HKC" }, { "XMI", "Xiaomi" } };
+
+        public static Dictionary<string, object> Collecter()
+        {
+            var m = new Dictionary<string, object>();
+            var cs = Q(@"root\cimv2", "SELECT Manufacturer, Model, PCSystemType FROM Win32_ComputerSystem").FirstOrDefault();
+            var produit = Q(@"root\cimv2", "SELECT Vendor, Name, Version, IdentifyingNumber FROM Win32_ComputerSystemProduct").FirstOrDefault();
+            var bios = Q(@"root\cimv2", "SELECT SerialNumber FROM Win32_BIOS").FirstOrDefault();
+            var boitier = Q(@"root\cimv2", "SELECT ChassisTypes, SerialNumber FROM Win32_SystemEnclosure").FirstOrDefault();
+            var os = Q(@"root\cimv2", "SELECT Caption, Version, BuildNumber, ProductType, OSArchitecture FROM Win32_OperatingSystem").FirstOrDefault();
+
+            string fab = cs != null ? T(cs, "Manufacturer") : "", mod = cs != null ? T(cs, "Model") : "";
+            // Lenovo : « Model » contient le type machine (20L6S…), le nom commercial est dans Version (ThinkPad T480)
+            if (produit != null && fab.ToUpperInvariant().StartsWith("LENOVO") && T(produit, "Version").Length > 0) mod = T(produit, "Version") + (mod.Length > 0 ? " (" + mod + ")" : "");
+            m["fabricant"] = fab;
+            m["modele"] = mod;
+            string serie = bios != null ? T(bios, "SerialNumber") : "";
+            if (serie.Length < 4 && produit != null) serie = T(produit, "IdentifyingNumber");
+            if (serie.Length < 4 && boitier != null) serie = T(boitier, "SerialNumber");
+            m["serie"] = serie;
+            var chassis = new List<int>();
+            try { var c = boitier != null ? boitier["ChassisTypes"] as ushort[] : null; if (c != null) chassis.AddRange(c.Select(x => (int)x)); } catch { }
+            if (cs != null && T(cs, "PCSystemType") == "2" && !chassis.Contains(10)) chassis.Add(10);
+            m["chassis"] = chassis;
+            var v = (fab + " " + mod).ToLowerInvariant();
+            m["virtuel"] = v.Contains("virtual") || v.Contains("vmware") || v.Contains("qemu") || v.Contains("kvm") || v.Contains("xen") || v.Contains("standard pc") || v.Contains("bochs") || v.Contains("parallels");
+
+            if (os != null)
+            {
+                string ver = "";
+                try { ver = Convert.ToString(Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DisplayVersion", "")); } catch { }
+                m["systeme"] = (T(os, "Caption").Replace("Microsoft ", "") + " " + ver).Trim() + " (" + T(os, "Version") + ", " + T(os, "OSArchitecture") + ")";
+                int pt; m["type_produit"] = int.TryParse(T(os, "ProductType"), out pt) ? pt : 1;
+            }
+
+            var cpu = Q(@"root\cimv2", "SELECT Name, NumberOfCores FROM Win32_Processor").FirstOrDefault();
+            if (cpu != null) m["processeur"] = System.Text.RegularExpressions.Regex.Replace(T(cpu, "Name"), @"\s+", " ").Replace("(R)", "").Replace("(TM)", "").Replace(" CPU", "") + (T(cpu, "NumberOfCores").Length > 0 ? " · " + T(cpu, "NumberOfCores") + " cœurs" : "");
+
+            double ram = 0;
+            foreach (var b in Q(@"root\cimv2", "SELECT Capacity FROM Win32_PhysicalMemory")) { double c; if (double.TryParse(T(b, "Capacity"), out c)) ram += c; }
+            if (ram > 0) m["ram"] = Math.Round(ram / (1024.0 * 1024 * 1024)) + " Go";
+
+            // Disques internes : type SSD / HDD via le module Stockage de Windows, sinon Win32_DiskDrive
+            var disques = new List<string>();
+            foreach (var d in Q(@"root\Microsoft\Windows\Storage", "SELECT FriendlyName, MediaType, BusType, Size FROM MSFT_PhysicalDisk"))
+            {
+                if (T(d, "BusType") == "7") continue; // USB
+                var type = T(d, "MediaType") == "4" ? "SSD" : T(d, "MediaType") == "3" ? "HDD" : "Disque";
+                double t; double.TryParse(T(d, "Size"), out t);
+                disques.Add(type + " " + Taille(t) + (T(d, "FriendlyName").Length > 0 ? " (" + T(d, "FriendlyName") + ")" : ""));
+            }
+            if (disques.Count == 0)
+                foreach (var d in Q(@"root\cimv2", "SELECT Model, Size, InterfaceType FROM Win32_DiskDrive"))
+                {
+                    if (T(d, "InterfaceType") == "USB") continue;
+                    double t; double.TryParse(T(d, "Size"), out t);
+                    disques.Add(Taille(t) + " (" + T(d, "Model") + ")");
+                }
+            m["stockage"] = string.Join(" + ", disques.Take(4));
+
+            // Carte réseau utilisée (celle qui porte l'adresse IP du poste, sinon la première avec une passerelle)
+            var cartes = Q(@"root\cimv2", "SELECT MACAddress, IPAddress, DefaultIPGateway FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled = TRUE");
+            var carte = cartes.FirstOrDefault(c => { var ips = c["IPAddress"] as string[]; return ips != null && ips.Contains(Poste.Ip); })
+                     ?? cartes.FirstOrDefault(c => c["DefaultIPGateway"] is string[]) ?? cartes.FirstOrDefault();
+            if (carte != null) m["mac"] = T(carte, "MACAddress");
+
+            // Écrans externes (EDID) : on écarte la dalle intégrée des portables
+            var internes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var c in Q(@"root\wmi", "SELECT InstanceName, VideoOutputTechnology FROM WmiMonitorConnectionParams"))
+            {
+                long tech; if (long.TryParse(T(c, "VideoOutputTechnology"), out tech) && (tech == 0x80000000L || tech == -2147483648L || tech == 11 || tech == 13)) internes.Add(T(c, "InstanceName"));
+            }
+            var ecrans = new List<Dictionary<string, object>>();
+            foreach (var e in Q(@"root\wmi", "SELECT InstanceName, ManufacturerName, UserFriendlyName, SerialNumberID FROM WmiMonitorID"))
+            {
+                if (internes.Contains(T(e, "InstanceName"))) continue;
+                string code = "", nom = "", sn = "";
+                try { code = Edid(e["ManufacturerName"]); nom = Edid(e["UserFriendlyName"]); sn = Edid(e["SerialNumberID"]); } catch { }
+                string marque; if (!Pnp.TryGetValue(code, out marque)) marque = code;
+                ecrans.Add(new Dictionary<string, object> { { "fabricant", marque }, { "modele", nom }, { "serie", sn } });
+            }
+            m["ecrans"] = ecrans;
+            return m;
+        }
+
+        public static Dictionary<string, object> Envoyer()
+        {
+            var m = Collecter();
+            var r = Api.Appel("/api/agent/inventaire", Api.D("materiel", m));
+            Journal.Ecrire("Inventaire envoyé : " + Api.S(m, "fabricant") + " " + Api.S(m, "modele") + " n° " + Api.S(m, "serie") + ", " + ((List<Dictionary<string, object>>)m["ecrans"]).Count + " écran(s), " + Api.N(r, "nouveaux") + " nouvel(s) équipement(s)");
             return r;
         }
     }
@@ -880,7 +1016,8 @@ namespace ParcDesk
         readonly List<long> lusEnAttente = new List<long>();
         readonly HashSet<long> dejaAffiches = new HashSet<long>();
         List<string> categories = new List<string>();
-        bool occupe, connecte, espaceSup, premierContact = true;
+        bool occupe, connecte, espaceSup, premierContact = true, inventaireEnCours;
+        DateTime dernierInventaire = DateTime.MinValue;
         string organisation = "", derniereErreur = "";
         ToolStripItem sepSup, miConnexion, miDiffuser, miMesDiff, miTickets, miNouveauTicket, miDeco;
 
@@ -961,6 +1098,11 @@ namespace ParcDesk
                 if (vis != espaceSup) { espaceSup = vis; MajMenu(); }
                 Etat(true, "");
                 premierContact = false;
+                if (Api.B(r, "inventaire") && !inventaireEnCours && (DateTime.Now - dernierInventaire).TotalMinutes > 60)
+                {
+                    inventaireEnCours = true; dernierInventaire = DateTime.Now;
+                    Task.Factory.StartNew(() => { try { Inventaire.Envoyer(); } catch (Exception ex) { Journal.Ecrire("Inventaire non envoyé : " + ex.Message); } finally { inventaireEnCours = false; } });
+                }
                 foreach (var m in Api.L(r, "messages"))
                 {
                     long id = Api.N(m, "id");
@@ -1359,12 +1501,13 @@ namespace ParcDesk
         static int Main(string[] args)
         {
             string cheminConfig = null;
-            bool test = false, signaler = false, forcerInstall = false, desinstaller = false;
+            bool test = false, inventaire = false, signaler = false, forcerInstall = false, desinstaller = false;
             for (int i = 0; i < args.Length; i++)
             {
                 var a = args[i].ToLowerInvariant();
                 if (a == "--config" && i + 1 < args.Length) cheminConfig = args[++i];
                 else if (a == "--test") test = true;
+                else if (a == "--inventaire") inventaire = true;
                 else if (a == "--signaler") signaler = true;
                 else if (a == "--installer") forcerInstall = true;
                 else if (a == "--desinstaller") desinstaller = true;
@@ -1373,6 +1516,7 @@ namespace ParcDesk
             Poste.Detecter();
 
             if (test) return ModeTest(configOk);
+            if (inventaire) return ModeInventaire(configOk);
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -1440,6 +1584,27 @@ namespace ParcDesk
                 GC.KeepAlive(mutex);
             }
             return 0;
+        }
+
+        static int ModeInventaire(bool configOk)
+        {
+            try { AttachConsole(-1); } catch { }
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.WriteLine();
+            var m = Inventaire.Collecter();
+            Console.WriteLine("Inventaire de " + Poste.Nom + " :");
+            foreach (var k in new[] { "fabricant", "modele", "serie", "processeur", "ram", "stockage", "systeme", "mac" }) Console.WriteLine("  " + k.PadRight(11) + ": " + Api.S(m, k));
+            Console.WriteLine("  format     : " + string.Join(",", (List<int>)m["chassis"]) + (Api.B(m, "virtuel") ? " (machine virtuelle)" : ""));
+            foreach (var e in (List<Dictionary<string, object>>)m["ecrans"]) Console.WriteLine("  écran      : " + Api.S(e, "fabricant") + " " + Api.S(e, "modele") + " n° " + Api.S(e, "serie"));
+            if (!configOk) { Console.WriteLine("Non envoyé : configuration absente."); return 2; }
+            try
+            {
+                var r = Api.Appel("/api/agent/inventaire", Api.D("materiel", m));
+                var p = r.ContainsKey("poste") ? r["poste"] as Dictionary<string, object> : null;
+                Console.WriteLine("Envoyé : poste " + Api.S(p, "code") + " (" + (Api.B(p, "nouveau") ? "nouveau, à valider" : Api.S(p, "statut")) + "), " + Api.N(r, "nouveaux") + " nouvel(s) équipement(s).");
+                return 0;
+            }
+            catch (Exception ex) { Console.WriteLine("ERREUR : " + ex.Message.Replace("\r\n", " – ")); return 1; }
         }
 
         static int ModeTest(bool configOk)
