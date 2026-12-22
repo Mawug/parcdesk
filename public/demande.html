@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demande d'assistance informatique</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f3a5f'/%3E%3Cpath d='M9 11h14M9 16h14M9 21h9' stroke='%23f5a524' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+<style>
+  .auth-card{max-width:560px}
+  .ok-box{text-align:center;padding:10px 0}
+  .ok-box .num{font-size:28px;font-weight:800;color:var(--navy);margin:10px 0;font-family:Consolas,monospace}
+</style>
+</head>
+<body>
+<div class="auth">
+  <div class="auth-card">
+    <div class="brand">
+      <div class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M5 7h14M5 12h14M5 17h9" stroke="#f5a524" stroke-width="2.4" stroke-linecap="round"/></svg></div>
+      <div><b id="org">Service informatique</b><span>Demande d'assistance</span></div>
+    </div>
+    <div id="off" class="note warn hidden">Le portail de demande est momentanément désactivé. Contactez directement le service informatique.</div>
+    <form id="f" novalidate>
+      <h1>Signaler un problème informatique</h1>
+      <p class="sub">Décrivez votre problème : le service informatique est prévenu immédiatement.</p>
+      <div class="err hidden" id="err"></div>
+      <div class="fgrid">
+        <label class="f"><span>Votre nom et prénom *</span><input type="text" name="nom" required maxlength="100" autocomplete="name"></label>
+        <label class="f"><span>Téléphone / poste</span><input type="tel" name="telephone" maxlength="40"></label>
+        <label class="f"><span>Site</span><select name="site" id="site"><option value="">—</option></select></label>
+        <label class="f"><span>Numéro du PC ou de la place</span><input type="text" name="poste" maxlength="100" placeholder="ex. S1-032, rangée 3"></label>
+        <label class="f"><span>Service</span><input type="text" name="service" maxlength="100" placeholder="ex. Plateau, Comptabilité"></label>
+        <label class="f"><span>Type de problème</span><select name="categorie" id="cat"><option value="">—</option></select></label>
+      </div>
+      <label class="f"><span>Objet *</span><input type="text" name="titre" required maxlength="200" placeholder="ex. Mon casque ne fonctionne plus"></label>
+      <label class="f"><span>Description</span><textarea name="description" rows="5" maxlength="4000" placeholder="Que se passe-t-il ? Depuis quand ? Message d'erreur affiché ?"></textarea></label>
+      <button class="btn primary wide" id="send">Envoyer la demande</button>
+    </form>
+    <div id="ok" class="ok-box hidden">
+      <h1>Demande envoyée</h1>
+      <p class="sub">Notez ce numéro pour le suivi avec le service informatique :</p>
+      <div class="num" id="num"></div>
+      <button class="btn" id="again" type="button">Faire une autre demande</button>
+    </div>
+    <p class="sub" style="margin:18px 0 0;text-align:center;font-size:12px"><a href="/">Accès service informatique</a></p>
+  </div>
+</div>
+<script src="/demande.js"></script>
+</body>
+</html>

@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ParcDesk – gestion du parc informatique</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f3a5f'/%3E%3Cpath d='M9 11h14M9 16h14M9 21h9' stroke='%23f5a524' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<div id="auth" class="auth hidden">
+  <div class="auth-card">
+    <div class="brand">
+      <div class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M5 7h14M5 12h14M5 17h9" stroke="#f5a524" stroke-width="2.4" stroke-linecap="round"/></svg></div>
+      <div><b>ParcDesk</b><span class="org-sub">Gestion du parc informatique</span></div>
+    </div>
+    <form id="f-login">
+      <h1>Connexion</h1>
+      <p class="sub">Espace réservé au service informatique.</p>
+      <div class="err hidden" data-err></div>
+      <label class="f"><span>Identifiant</span><input type="text" name="username" autocomplete="username" required></label>
+      <label class="f"><span>Mot de passe</span><input type="password" name="password" autocomplete="current-password" required></label>
+      <button class="btn primary wide">Se connecter</button>
+      <p class="sub" style="margin:16px 0 0;text-align:center">Un problème informatique ? <a href="/demande">Faire une demande d'assistance</a></p>
+    </form>
+    <form id="f-setup" class="hidden">
+      <h1>Première installation</h1>
+      <p class="sub">Renseignez l'entreprise qui utilise ParcDesk, puis créez le compte administrateur.</p>
+      <div class="err hidden" data-err></div>
+      <div class="note hidden" id="setup-pre"></div>
+      <div id="setup-org">
+      <label class="f"><span>Nom de l'entreprise *</span><input type="text" name="organisation" required maxlength="100" placeholder="ex. Mon Entreprise SARL"></label>
+      <label class="f"><span>Sites de l'entreprise * (un par ligne)</span><textarea name="sites" rows="3" required placeholder="ex. Siège&#10;Agence Nord"></textarea></label>
+      </div>
+      <label class="f"><span>Votre nom (administrateur)</span><input type="text" name="nom" required></label>
+      <label class="f"><span>Identifiant</span><input type="text" name="username" autocomplete="username" required></label>
+      <label class="f"><span>Mot de passe (8 caractères minimum)</span><input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+      <label class="f"><span>Confirmer le mot de passe</span><input type="password" name="password2" autocomplete="new-password" minlength="8" required></label>
+      <button class="btn primary wide">Créer le compte et démarrer</button>
+    </form>
+  </div>
+</div>
+
+<div id="app" class="app hidden">
+  <aside class="side" id="side">
+    <div class="brand">
+      <div class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M5 7h14M5 12h14M5 17h9" stroke="#f5a524" stroke-width="2.4" stroke-linecap="round"/></svg></div>
+      <div><b>ParcDesk</b><span class="org-sub">Parc informatique</span></div>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="foot">
+      <div class="who" id="who"></div>
+      <div class="role" id="who-role"></div>
+      <button id="btn-pw" type="button">Changer mon mot de passe</button>
+      <button id="btn-logout" type="button">Se déconnecter</button>
+    </div>
+  </aside>
+  <div class="mainwrap">
+    <header class="topbar">
+      <button class="btn icon menu-btn" id="menu-btn" type="button" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <div class="gsearch">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input type="search" id="gsearch" placeholder="Rechercher : PC, n° de série, IP, personne, ticket…" autocomplete="off">
+        <div class="gresults hidden" id="gresults"></div>
+      </div>
+      <div class="top-actions" id="top-actions"></div>
+    </header>
+    <main class="main" id="main"></main>
+  </div>
+</div>
+
+<div id="modal-root"></div>
+<div id="toast" class="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>
